@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>外匯避險 Multi-Agent 儀表板</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1c2430;--mute:#667085;--line:#e4e7ec;--brand:#1f4fd8;--ok:#127a4b;--okbg:#e6f4ed;--bad:#b42318;--badbg:#fdecea;--warn:#9a6700;--warnbg:#fff4d6;--exp:#c9d3ea;--hed:#1f4fd8}
+@media(prefers-color-scheme:dark){:root{--bg:#0f141b;--card:#171d27;--ink:#e6eaf0;--mute:#98a2b3;--line:#2a3340;--brand:#6d93ff;--ok:#4cc38a;--okbg:#12301f;--bad:#ff8a80;--badbg:#3a1a18;--warn:#f0c255;--warnbg:#38300f;--exp:#34415a;--hed:#6d93ff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,"PingFang TC","Noto Sans TC",sans-serif}
+header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:14px 24px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+h1{font-size:17px;margin:0 auto 0 0}h2{font-size:15px;margin:0 0 12px}
+main{max-width:1200px;margin:0 auto;padding:20px 24px 60px;display:grid;gap:16px}
+button,select{font:inherit;padding:7px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+button.primary{background:var(--brand);color:#fff;border-color:var(--brand);font-weight:600;cursor:pointer}
+button.ai{background:#7a3fd1;border-color:#7a3fd1}
+button:disabled{opacity:.5;cursor:not-allowed}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.grid{display:grid;gap:16px}.g2{grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.step{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.step b{display:block;font-size:12px;color:var(--mute);font-weight:500}
+.step.done{border-color:var(--ok);background:var(--okbg)}.step.running{border-color:var(--brand)}.step.failed{border-color:var(--bad);background:var(--badbg)}
+.step .st{font-size:12px;margin-top:4px}
+.banner{background:var(--warnbg);color:var(--warn);border-radius:10px;padding:10px 14px;font-size:13px}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.kpi{padding:14px 16px}.kpi small{color:var(--mute);display:block}.kpi strong{font-size:19px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600}
+.pill.ok{background:var(--okbg);color:var(--ok)}.pill.bad{background:var(--badbg);color:var(--bad)}.pill.warn{background:var(--warnbg);color:var(--warn)}.pill.mute{background:var(--bg);color:var(--mute)}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--mute);font-weight:500;font-size:12px}
+td.n,th.n{text-align:right}
+.bar{height:10px;background:var(--line);border-radius:5px;position:relative;overflow:hidden}.bar i{display:block;height:100%;background:var(--hed)}
+.row{display:grid;grid-template-columns:70px 1fr 190px;gap:10px;align-items:center;margin:8px 0}
+@media(max-width:900px){.kpis{grid-template-columns:repeat(2,1fr)}}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--mute);margin-bottom:6px}.legend span:before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;background:var(--c)}
+.empty{color:var(--mute);padding:30px;text-align:center}
+.scroll{max-height:420px;overflow:auto}
+svg text{fill:var(--mute);font-size:10px}
+</style>
+</head>
+<body>
+<header>
+  <h1>外匯避險 Multi-Agent 儀表板</h1>
+  <select id="runs"></select>
+  <button id="go-offline" class="primary" data-mode="offline" title="零 token：固定規則審查">▶ Offline 模式</button>
+  <button id="go-ai" class="primary ai" data-mode="ai">▶ AI 模式</button>
+</header>
+<main id="app"><div class="empty">載入中…</div></main>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num=(v,d=0)=>Number(v).toLocaleString("zh-TW",{minimumFractionDigits:d,maximumFractionDigits:d});
+const twd=v=>"NT$ "+num(v);
+const pct=v=>num(v*100,1)+"%";
+let current=null,timer=null;
+
+async function api(path,opt){const r=await fetch(path,opt);return r.json()}
+async function loadList(select){
+  const d=await api("/api/runs");
+  const sel=$("#runs");
+  sel.innerHTML=d.runs.map(r=>`<option value="${esc(r.id)}">${esc(r.id)} · ${esc(r.mode)} · ${esc(r.decision||r.status)}</option>`).join("")||"<option>（尚無執行）</option>";
+  if(select||!current){current=select||d.runs[0]?.id}
+  if(current)sel.value=current;
+  document.querySelectorAll("header button").forEach(b=>b.disabled=!!d.active);
+  const cfg=await api("/api/config"), ai=$("#go-ai");
+  if(cfg.ai_missing.length){ai.disabled=true;ai.title="AI 模式還不能用，缺少："+cfg.ai_missing.join("、")}
+  else ai.title="會呼叫 OpenAI 模型，花 token";
+  return d;
+}
+$("#runs").onchange=e=>{current=e.target.value;render()};
+document.querySelectorAll("header button").forEach(b=>b.onclick=async()=>{
+  const mode=b.dataset.mode;
+  if(mode==="ai"&&!confirm("AI 模式會呼叫 OpenAI 模型，會花 token。確定要跑嗎？"))return;
+  document.querySelectorAll("header button").forEach(x=>x.disabled=true);
+  const r=await api("/api/runs",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode})});
+  if(r.id){await loadList(r.id);render()}else{alert(r.error);loadList()}
+});
+
+async function render(){
+  clearTimeout(timer);
+  const list=await loadList();
+  if(!current){$("#app").innerHTML='<div class="empty">還沒有執行紀錄。按右上角「開始新一次串接」。</div>';return}
+  const d=await api("/api/runs/"+current);
+  if(d.error){$("#app").innerHTML=`<div class="empty">${esc(d.error)}</div>`;return}
+  $("#app").innerHTML=view(d);
+  if(["queued","running"].includes(d.state.status))timer=setTimeout(render,1500);
+}
+
+function view(d){
+  const st=d.state, last=d.attempts.at(-1), res=last?.result, rv=res?.review, m=rv?.metrics;
+  let h=pipeline(st);
+  h+=`<div class="banner">這是示範資料：市場報價為合成資料（遠期價＝即期價）、避險庫存為空、核准僅授權「方案測試」，<b>不會執行任何交易</b>（execution_allowed=false）。</div>`;
+  if(st.status==="failed")h+=`<div class="card"><h2>執行失敗</h2>${st.steps.filter(s=>s.error).map(s=>`<b>${esc(s.label)}</b><pre style="white-space:pre-wrap;overflow:auto">${esc(s.error)}</pre>`).join("")}</div>`;
+  if(!rv)return h+(st.status==="failed"?"":`<div class="empty">執行中，結果出來後會自動顯示…</div>`);
+  h+=kpis(d,rv,m,res.delivery);
+  h+=`<div class="card"><h2>各幣別曝險 vs 避險（折合 TWD，各幣別自己的刻度）</h2>${exposureChart(d)}</div>`;
+  h+=`<div class="grid g2"><div class="card"><h2>幣別殘餘曝險 vs 內規上限</h2>${currencyLimits(m)}</div><div class="card"><h2>銀行集中度（遠期本金）</h2>${banks(m)}</div></div>`;
+  h+=`<div class="grid g2"><div class="card"><h2>壓力情境損失</h2>${scenarios(m)}</div><div class="card"><h2>審查歷程</h2>${attempts(d)}</div></div>`;
+  h+=`<div class="card"><h2>避險交易（Strategy 求解結果）</h2>${legs(d.proposal)}</div>`;
+  h+=`<div class="card"><h2>Risk 審查明細（${rv.checks.length} 項檢查）</h2>${checks(rv.checks)}</div>`;
+  return h;
+}
+
+function pipeline(st){
+  const label={pending:"等待中",running:"執行中…",done:"完成",failed:"失敗"};
+  return `<div class="card"><h2>四步串接　<span class="pill ${st.mode==="ai"?"warn":"mute"}">${esc(st.mode==="ai"?"AI 模式":"Offline 模式")}</span> <span class="pill ${st.status==="done"?"ok":st.status==="failed"?"bad":"mute"}">${esc(label[st.status]||st.status)}</span></h2><div class="steps">`+
+    st.steps.map((s,i)=>`<div class="step ${esc(s.status)}"><b>步驟 ${i+1}</b>${esc(s.label)}<div class="st">${esc(label[s.status])}${s.seconds!=null?` · ${s.seconds}s`:""}</div></div>`).join("")+`</div></div>`;
+}
+
+function kpis(d,rv,m,dl){
+  const dec=rv.decision, ok=dec==="APPROVE";
+  const ratio=m.hedged_twd/m.baseline_exposure_twd;
+  const k=(t,v,sub="")=>`<div class="card kpi"><small>${t}</small><strong>${v}</strong>${sub?`<small>${sub}</small>`:""}</div>`;
+  return `<div class="kpis">`+
+   k("Risk 決策",`<span class="pill ${ok?"ok":"bad"}" style="font-size:16px">${esc(dec)}</span>`,esc(rv.required_action))+
+   k("基準曝險",twd(m.baseline_exposure_twd),"未避險前，折合 TWD")+
+   k("已避險",twd(m.hedged_twd),"折合 TWD")+
+   k("避險比率",pct(ratio),"已避險 ÷ 基準曝險")+
+   k("殘餘曝險",twd(m.total_residual_twd))+
+   k("手續費",twd(m.fees_twd),d.proposal.legs.length+" 筆遠期")+
+   k("最壞壓力損失",twd(m.worst_stress_loss_twd),"±10% 匯率情境")+
+   k("送測結果",dl?`<span class="pill ${dl.status==="PASSED"?"ok":"bad"}" style="font-size:16px">${esc(dl.status)}</span>`:`<span class="pill mute">未送測</span>`,dl?`${dl.executed}/${dl.collected} 項測試`:"")+
+  `</div>`;
+}
+
+function spot(d,c){return Number(d.market.quotes.find(q=>q.currency===c).spot_twd)}
+function exposureChart(d){
+  const rep=d.erp_report, legs=d.proposal.legs;
+  const cur=[...new Set(rep.exposures.map(e=>e.currency))].sort();
+  const periods=[...new Set(rep.exposures.map(e=>e.period))].sort();
+  const hedge={};legs.forEach(l=>{const k=l.currency+"|"+l.period;hedge[k]=(hedge[k]||0)+l.notional*l.forward_rate_twd});
+  const expo={};rep.exposures.forEach(e=>{const k=e.currency+"|"+e.period;expo[k]=(expo[k]||0)+Math.abs(e.net_exposure)*spot(d,e.currency)});
+  const W=360,H=150,pad=22,bw=(W-pad)/periods.length;
+  const svg=c=>{const max=Math.max(...periods.map(p=>expo[c+"|"+p]||0),1);return `<svg viewBox="0 0 ${W} ${H+18}" width="100%" role="img" aria-label="${esc(c)} 曝險與避險">`+
+    periods.map((p,i)=>{
+      const e=(expo[c+"|"+p]||0)/max*H, h=(hedge[c+"|"+p]||0)/max*H, x=pad+i*bw;
+      return `<rect x="${x+3}" y="${H-e}" width="${bw/2-4}" height="${e}" fill="var(--exp)"><title>${esc(c)} ${p} 曝險 ${twd(expo[c+"|"+p]||0)}</title></rect>`+
+             `<rect x="${x+bw/2}" y="${H-h}" width="${bw/2-4}" height="${h}" fill="var(--hed)"><title>${esc(c)} ${p} 避險 ${twd(hedge[c+"|"+p]||0)}</title></rect>`+
+             `<text x="${x+bw/2}" y="${H+12}" text-anchor="middle">${esc(p.slice(2))}</text>`}).join("")+
+    `<line x1="${pad}" x2="${W}" y1="${H}" y2="${H}" stroke="var(--line)"/><text x="0" y="10">${max>=1e6?num(max/1e6,1)+"M":num(max/1e3,0)+"K"}</text></svg>`};
+  return `<div class="legend"><span style="--c:var(--exp)">淨曝險（絕對值）</span><span style="--c:var(--hed)">避險金額</span></div><div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">`+
+    cur.map(c=>`<div><b>${esc(c)}</b> <small style="color:var(--mute)">即期 ${spot(d,c)}</small>${svg(c)}</div>`).join("")+`</div>`;
+}
+
+function currencyLimits(m){
+  return Object.entries(m.dynamic_currency_limits).map(([c,v])=>{
+    const r=v.residual_twd/v.residual_limit_twd;
+    return `<div class="row"><b>${esc(c)}</b><div class="bar"><i style="width:${Math.min(r,1)*100}%;background:${r>.9?"var(--bad)":"var(--hed)"}"></i></div><span>${num(v.residual_twd/1e6,2)}M / ${num(v.residual_limit_twd/1e6,2)}M（${pct(r)}）</span></div>`}).join("");
+}
+function banks(m){
+  const total=Object.values(m.bank_notionals_twd).reduce((a,b)=>a+Number(b),0);
+  return Object.entries(m.bank_notionals_twd).map(([b,v])=>`<div class="row"><b style="font-size:11px">${esc(b.replace("_DEMO",""))}</b><div class="bar"><i style="width:${v/total*100}%"></i></div><span>${num(v/1e6,2)}M（${pct(v/total)}）</span></div>`).join("");
+}
+function scenarios(m){
+  const rows=[...m.scenarios].sort((a,b)=>b.loss_twd-a.loss_twd);
+  return `<table><tr><th>EUR</th><th>JPY</th><th>USD</th><th class="n">損失</th></tr>`+rows.map(s=>`<tr>${["EUR","JPY","USD"].map(c=>`<td>${s.shocks[c]>0?"+":""}${s.shocks[c]*100}%</td>`).join("")}<td class="n">${twd(s.loss_twd)}</td></tr>`).join("")+`</table>`;
+}
+function attempts(d){
+  const dl=r=>r.delivery?` · 送測 ${esc(r.delivery.status)}`:"";
+  return `<table><tr><th>版本</th><th>決策</th><th>動作</th></tr>`+d.attempts.map(a=>{const r=a.result.review;return `<tr><td>v${a.version}</td><td><span class="pill ${r.decision==="APPROVE"?"ok":"bad"}">${esc(r.decision)}</span></td><td>${esc(r.required_action)}${dl(a.result)}</td></tr>`}).join("")+`</table>`+
+   (d.attempts.length===1?`<p style="color:var(--mute)">第一次就核准，沒有觸發退回／升版。</p>`:"")+
+   `<p style="color:var(--mute);margin-bottom:0">政策版本 <code>${esc(d.attempts.at(-1).result.review.policy_bundle_id)}</code></p>`;
+}
+function legs(p){
+  return `<div class="scroll"><table><tr><th>編號</th><th>曝險部位</th><th>方向</th><th class="n">本金（外幣）</th><th class="n">遠期價</th><th class="n">手續費</th><th>銀行</th></tr>`+
+   p.legs.map(l=>`<tr><td>${esc(l.trade_id)}</td><td>${esc(l.exposure_key)}</td><td>${esc(l.direction)}</td><td class="n">${num(l.notional,2)} ${esc(l.currency)}</td><td class="n">${esc(l.forward_rate_twd)}</td><td class="n">${num(l.fee_twd)}</td><td>${esc(l.counterparty_id)}</td></tr>`).join("")+`</table></div>`+
+   `<p style="color:var(--mute);margin-bottom:0">求解狀態：${esc(p.solve_status)}${p.conflict_rule_ids.length?" · 衝突規則："+esc(p.conflict_rule_ids.join(", ")):""}</p>`;
+}
+function checks(cs){
+  const by={};cs.forEach(c=>(by[c.rule_id]??=[]).push(c));
+  const rank=s=>s==="FAIL"?0:s==="DEFERRED"?1:2;
+  const status=l=>l.some(c=>c.status==="FAIL")?"FAIL":l.some(c=>c.status==="DEFERRED")?"DEFERRED":"PASS";
+  const cls={PASS:"ok",FAIL:"bad",DEFERRED:"warn"},txt={PASS:"通過",FAIL:"未通過",DEFERRED:"待後續"};
+  const rows=Object.entries(by).sort((a,b)=>rank(status(a[1]))-rank(status(b[1])));
+  return `<div class="scroll"><table><tr><th>規則</th><th>狀態</th><th class="n">筆數</th><th>說明</th></tr>`+rows.map(([id,l])=>{const s=status(l),w=l.find(c=>c.status===s)||l[0];
+    return `<tr><td><code>${esc(id)}</code></td><td><span class="pill ${cls[s]}">${txt[s]}</span></td><td class="n">${l.length}</td><td>${esc(w.message)}${s==="FAIL"?` <b>實際 ${esc(w.actual)} / 上限 ${esc(w.limit)}</b>`:""}</td></tr>`}).join("")+`</table></div>`;
+}
+render();
+</script>
+</body>
+</html>
